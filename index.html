@@ -167,19 +167,19 @@
               <div class="section-row">
                 <h2 class="section-heading">Real AI Questioning</h2>
                 <div class="q-header-actions">
-                  <span class="ai-status-badge offline" id="ai-status-badge">Not Connected</span>
-                  <button type="button" id="ai-setup-btn" class="mini-action-btn">Setup AI</button>
+                  <span class="ai-status-badge online" id="ai-status-badge">LIVE AI · Free</span>
+                  <button type="button" id="ai-setup-btn" class="mini-action-btn">AI Settings</button>
                 </div>
               </div>
               <div class="question-card" id="question-card">
                 <div class="question-top">
-                  <span class="question-cat" id="question-cat">Waiting for Real AI</span>
+                  <span class="question-cat" id="question-cat">Live Question</span>
                   <div class="q-card-btns">
                     <button type="button" id="ask-question-btn" class="reply-btn">Ask Me</button>
                     <button type="button" id="reply-question-btn" class="reply-btn">Reply →</button>
                   </div>
                 </div>
-                <p class="question-text" id="question-text">Click "Setup AI" to connect local Ollama (free, offline), Google Gemini, or an OpenAI-compatible model for real, unique questions.</p>
+                <p class="question-text" id="question-text">Listening for your first thought — ready to ask a real question.</p>
                 <p class="question-err hidden" id="question-err"></p>
               </div>
             </section>
@@ -414,12 +414,18 @@
         <label class="ctrl-row">
           <span>Provider</span>
           <select id="ai-provider">
-            <option value="ollama">Local Ollama (Free · Private · Offline)</option>
-            <option value="gemini">Google Gemini API</option>
-            <option value="openai">OpenAI-Compatible (OpenAI / Groq / LM Studio)</option>
+            <option value="free" selected>Free Built-in AI (Zero Key · Works Live on Vercel!)</option>
+            <option value="gemini">Google Gemini API (Own Free Key)</option>
+            <option value="openai">OpenAI-Compatible (Groq / OpenRouter / OpenAI)</option>
+            <option value="ollama">Local Ollama (Offline Desktop)</option>
             <option value="off">Off</option>
           </select>
         </label>
+
+        <!-- Free Built-in Config -->
+        <div id="cfg-free" class="provider-fields">
+          <p class="field-hint">Uses your Vercel <code>/api/ask</code> proxy (auto-upgrading to <code>GEMINI_API_KEY</code>, <code>GROQ_API_KEY</code>, or <code>OPENROUTER_API_KEY</code> if added in Vercel Env Vars) and falls back seamlessly to key-less <strong>Pollinations Free AI</strong>.</p>
+        </div>
 
         <!-- Ollama Config -->
         <div id="cfg-ollama" class="provider-fields">
