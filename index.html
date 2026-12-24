@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NeuroGlow — Human Brain Emotion Simulator</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header & Live Input Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-orb" aria-hidden="true"></div>
+        <div>
+          <h1>NeuroGlow</h1>
+          <p id="telemetry-line">2.001B modeled · 1M GPU clusters</p>
+        </div>
+      </div>
+
+      <form id="prompt-form" class="prompt-form" autocomplete="off">
+        <div class="input-wrap">
+          <input
+            id="prompt-input"
+            type="text"
+            placeholder="Talk or type live... e.g. I just ran 10 kms"
+            aria-label="Tell the brain what happened or how you feel"
+          />
+          <button
+            type="button"
+            id="mic-btn"
+            class="icon-btn mic-btn"
+            title="Start or stop continuous Live Voice"
+            aria-label="Toggle live voice input"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" y1="19" x2="12" y2="22" />
+            </svg>
+          </button>
+        </div>
+        <button type="button" id="live-voice-btn" class="live-voice-btn" title="Continuously listen and react word-by-word">
+          <span class="live-dot"></span>
+          <span id="live-voice-label">Live Mic</span>
+        </button>
+        <button type="submit" class="primary-btn">Light Up</button>
+      </form>
+
+      <div class="mode-switch" role="group" aria-label="Analysis mode">
+        <button type="button" class="mode-btn active" data-mode="single" title="Analyze each phrase fresh">
+          Single Thought
+        </button>
+        <button type="button" class="mode-btn" data-mode="blend" title="Layer new emotions on top of previous ones">
+          Mood Blend
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Interactive Grid -->
+    <main class="workspace">
+      <!-- 3D Brain Stage -->
+      <section class="stage-column">
+        <div class="canvas-stage" id="canvas-stage">
+          <canvas id="brain-canvas"></canvas>
+
+          <!-- Top-Left Live Emotion Readout -->
+          <div class="hud-emotion" id="hud-emotion">
+            <div class="emotion-pill">
+              <span class="pulse-dot" id="dominant-dot"></span>
+              <span id="dominant-label">Waiting for input...</span>
+              <span class="emotion-pct" id="dominant-pct"></span>
+            </div>
+            <p class="active-phrase" id="active-phrase"></p>
+            <p class="active-summary" id="active-summary"></p>
+          </div>
+
+          <!-- Top-Right View Controls -->
+          <div class="hud-controls">
+            <div class="control-group" role="group" aria-label="Camera views">
+              <button type="button" class="chip-ctrl active" data-view="default">3/4</button>
+              <button type="button" class="chip-ctrl" data-view="side">Side</button>
+              <button type="button" class="chip-ctrl" data-view="front">Front</button>
+              <button type="button" class="chip-ctrl" data-view="top">Top</button>
+              <button type="button" class="chip-ctrl" data-view="xray">Limbic</button>
+            </div>
+            <div class="control-group">
+              <button type="button" class="chip-ctrl active" id="toggle-labels">Labels</button>
+              <button type="button" class="chip-ctrl active" id="toggle-orbit">Orbit</button>
+              <button type="button" class="chip-ctrl active" id="toggle-walk" title="Toggle autonomous living neuron walking & cursor curiosity">Alive Walk</button>
+              <button type="button" class="chip-ctrl active" id="toggle-density" title="Cycle population scale: 2.001B (1M GPU) -> 500M (250K GPU) -> 100M (50K GPU)">2B Pop</button>
+            </div>
+          </div>
+
+          <!-- Bottom-Left X-Ray Depth Slider -->
+          <div class="hud-bottom">
+            <div class="hud-bottom-left">
+              <div class="phase-pill" id="phase-pill">
+                <span class="phase-dot" id="phase-dot"></span>
+                <span id="phase-label">Resting Baseline</span>
+                <span class="phase-hz" id="phase-hz">12 Hz</span>
+              </div>
+              <div class="xray-row">
+                <label class="xray-slider-wrap" for="xray-slider">
+                  <span>Cortex</span>
+                  <input id="xray-slider" type="range" min="0" max="100" value="25" />
+                  <span>Deep Limbic</span>
+                </label>
+                <button type="button" class="calm-btn" id="still-mind-btn" title="Gently settle emotions back toward resting baseline">
+                  Still Mind
+                </button>
+              </div>
+            </div>
+            <span class="stage-hint">Drag to rotate · Scroll to zoom · Click any glowing node</span>
+          </div>
+
+          <!-- Live Transcript Banner (shown during real-time voice) -->
+          <div id="live-banner" class="live-banner hidden" aria-live="polite">
+            <div class="live-banner-top">
+              <span class="live-badge"><span class="live-dot"></span> LIVE LISTENING</span>
+              <div class="voice-meter" aria-hidden="true">
+                <span class="meter-bar" data-bar="0"></span>
+                <span class="meter-bar" data-bar="1"></span>
+                <span class="meter-bar" data-bar="2"></span>
+                <span class="meter-bar" data-bar="3"></span>
+                <span class="meter-bar" data-bar="4"></span>
+              </div>
+              <button type="button" id="stop-live-btn" class="stop-live-btn">Stop</button>
+            </div>
+            <div class="live-transcript-line" id="live-transcript-line">Speak naturally — watch the brain react word by word...</div>
+          </div>
+
+          <!-- GPU Neuron Synthesis Progress Overlay -->
+          <div id="gpu-loader" class="gpu-loader hidden" aria-live="polite">
+            <span id="gpu-loader-text">Synthesizing 1,000,000 GPU neurons...</span>
+            <div class="gpu-loader-track"><div id="gpu-loader-bar" class="gpu-loader-bar"></div></div>
+          </div>
+
+          <!-- Toast / Voice Status -->
+          <div id="status-toast" class="status-toast hidden" role="status" aria-live="polite"></div>
+        </div>
+
+        <!-- Quick Preset Prompts -->
+        <div class="presets-bar" aria-label="Example prompts">
+          <span class="presets-title">Try saying:</span>
+          <div class="presets-list" id="presets-list"></div>
+        </div>
+      </section>
+
+      <!-- Right Neural Inspector Sidebar -->
+      <aside class="inspector">
+        <div class="tabs tabs-5" role="tablist">
+          <button type="button" class="tab-btn active" data-tab="mind" role="tab" aria-selected="true">Mind</button>
+          <button type="button" class="tab-btn" data-tab="affect" role="tab" aria-selected="false">Affect</button>
+          <button type="button" class="tab-btn" data-tab="overview" role="tab" aria-selected="false">Brain</button>
+          <button type="button" class="tab-btn" data-tab="profile" role="tab" aria-selected="false">Profile</button>
+          <button type="button" class="tab-btn" data-tab="history" role="tab" aria-selected="false">Log</button>
+        </div>
+
+        <div class="inspector-body">
+          <!-- Selected Region Spotlight Card -->
+          <div id="selected-region-card" class="spotlight-card hidden"></div>
+
+          <!-- Tab: Inner Mind & Pondering -->
+          <div class="tab-panel active" data-panel="mind">
+            <section class="panel-section">
+              <div class="section-row">
+                <h2 class="section-heading">Real AI Questioning</h2>
+                <div class="q-header-actions">
+                  <span class="ai-status-badge offline" id="ai-status-badge">Not Connected</span>
+                  <button type="button" id="ai-setup-btn" class="mini-action-btn">Setup AI</button>
+                </div>
+              </div>
+              <div class="question-card" id="question-card">
+                <div class="question-top">
+                  <span class="question-cat" id="question-cat">Waiting for Real AI</span>
+                  <div class="q-card-btns">
+                    <button type="button" id="ask-question-btn" class="reply-btn">Ask Me</button>
+                    <button type="button" id="reply-question-btn" class="reply-btn">Reply →</button>
+                  </div>
+                </div>
+                <p class="question-text" id="question-text">Click "Setup AI" to connect local Ollama (free, offline), Google Gemini, or an OpenAI-compatible model for real, unique questions.</p>
+                <p class="question-err hidden" id="question-err"></p>
+              </div>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-row">
+                <h2 class="section-heading">Consciousness Index (Simulated Φ)</h2>
+                <span class="band-tag phi-tag" id="phi-label">Attentive</span>
+              </div>
+              <div class="phi-card">
+                <div class="bar-label-row">
+                  <span class="bar-sub">Unified integration across all living neurons</span>
+                  <span class="bar-pct" id="phi-pct" style="color:#fbbf24">42%</span>
+                </div>
+                <div class="bar-track">
+                  <div class="bar-fill" id="phi-bar" style="width:42%;background:linear-gradient(90deg,#38bdf8,#c084fc,#fbbf24);color:#c084fc"></div>
+                </div>
+                <div class="neuron-spotlight" id="neuron-spotlight">
+                  <div class="neuron-spotlight-top">
+                    <span id="neuron-id-tag">Neuron #—</span>
+                    <button type="button" id="meet-neuron-btn" class="mini-action-btn">Meet a Neuron</button>
+                  </div>
+                  <p class="neuron-micro-thought" id="neuron-micro-thought">Click "Meet a Neuron" or any brain lobe to listen to one individual walking neuron.</p>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-row">
+                <h2 class="section-heading">Cognitive Processing State</h2>
+                <span class="band-tag" id="band-tag">Alpha</span>
+              </div>
+              <div class="phase-card" id="phase-card">
+                <div class="phase-steps">
+                  <span class="phase-step" data-phase="fast">Spark</span>
+                  <span class="phase-step" data-phase="limbic">Body</span>
+                  <span class="phase-step" data-phase="appraisal">Appraise</span>
+                  <span class="phase-step" data-phase="pondering">Ponder</span>
+                </div>
+                <p class="phase-detail" id="phase-detail">Thalamus &amp; Amygdala react first, before conscious words catch up.</p>
+              </div>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-row">
+                <h2 class="section-heading">Emotion Compass (Valence × Arousal)</h2>
+                <span class="va-readout" id="va-readout">+0.0 / +0.0</span>
+              </div>
+              <div class="circumplex-wrap">
+                <canvas id="circumplex-canvas" width="340" height="190"></canvas>
+              </div>
+            </section>
+
+            <section class="panel-section" id="conflict-section">
+              <div class="section-row">
+                <h2 class="section-heading">Mixed Feelings / Inner Conflict</h2>
+                <span class="bar-pct" id="conflict-pct">0%</span>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" id="conflict-bar" style="width:0%;background:#fb7185;color:#fb7185"></div>
+              </div>
+              <p class="section-note" id="conflict-note">Emotions are mostly aligned right now.</p>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-row">
+                <h2 class="section-heading">Inner Monologue (DMN Stream)</h2>
+                <button type="button" id="ponder-btn" class="mini-action-btn">Ponder Deeper</button>
+              </div>
+              <div id="thought-stream" class="thought-stream"></div>
+            </section>
+          </div>
+
+          <!-- Tab: Affect Ontology (digital-human-brain-affect) -->
+          <div class="tab-panel" data-panel="affect">
+            <section class="panel-section">
+              <h2 class="section-heading">Felt vs. Expressed (Display Rules)</h2>
+              <div class="affect-grid">
+                <div class="affect-stat">
+                  <span class="stat-label">Felt Internally</span>
+                  <span class="stat-val" id="felt-primary">—</span>
+                </div>
+                <div class="affect-stat">
+                  <span class="stat-label">Expressed Outwardly</span>
+                  <span class="stat-val" id="expressed-emotion">—</span>
+                </div>
+                <div class="affect-stat">
+                  <span class="stat-label">Action Tendency</span>
+                  <span class="stat-val" id="action-tendency">—</span>
+                </div>
+                <div class="affect-stat">
+                  <span class="stat-label">3D VAD State</span>
+                  <span class="stat-val" id="vad-3d">V +0.0 · A 0.0 · D 0.0</span>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel-section">
+              <h2 class="section-heading">Masking, Transitions &amp; Distortions</h2>
+              <div id="affect-diagnostics" class="diag-list"></div>
+            </section>
+
+            <section class="panel-section">
+              <h2 class="section-heading">Somatic Cues</h2>
+              <div id="somatic-chips" class="chem-chips"></div>
+            </section>
+
+            <section class="panel-section">
+              <h2 class="section-heading">8 Core Human Needs</h2>
+              <div id="needs-list" class="bar-list"></div>
+            </section>
+
+            <section class="panel-section">
+              <h2 class="section-heading">Neurochemical Pools (Lexicon)</h2>
+              <div id="chemicals-list" class="bar-list"></div>
+            </section>
+          </div>
+
+          <!-- Tab: Overview -->
+          <div class="tab-panel" data-panel="overview">
+            <section class="panel-section">
+              <h2 class="section-heading">Emotion Families (Top 30 Ontology)</h2>
+              <div id="emotion-bars" class="bar-list"></div>
+            </section>
+
+            <section class="panel-section">
+              <h2 class="section-heading">Signal Pathway</h2>
+              <div id="pathway-timeline" class="timeline"></div>
+            </section>
+
+            <section class="panel-section">
+              <h2 class="section-heading">All 14 Mapped Brain Regions</h2>
+              <div id="top-regions-list" class="region-list"></div>
+              <div id="all-regions-list" class="hidden"></div>
+            </section>
+          </div>
+
+          <!-- Tab: Personality Profile & Context -->
+          <div class="tab-panel" data-panel="profile">
+            <section class="panel-section">
+              <h2 class="section-heading">Cultural Display &amp; Context</h2>
+              <div class="profile-controls">
+                <label class="ctrl-row">
+                  <span>Display Rule</span>
+                  <select id="ctrl-display">
+                    <option value="open">Open (express what is felt)</option>
+                    <option value="polite_mask" selected>Polite Mask (soften negative)</option>
+                    <option value="stoic">Stoic (poker face)</option>
+                  </select>
+                </label>
+                <label class="ctrl-row">
+                  <span>Attachment Style</span>
+                  <select id="ctrl-attachment">
+                    <option value="secure" selected>Secure</option>
+                    <option value="anxious">Anxious (amplifies grief/fear)</option>
+                    <option value="avoidant">Avoidant (amplifies anger/silence)</option>
+                    <option value="disorganized">Disorganized</option>
+                  </select>
+                </label>
+                <label class="ctrl-row">
+                  <span>Tone Hint</span>
+                  <select id="ctrl-tone">
+                    <option value="">Auto-detect</option>
+                    <option value="sarcastic">Sarcastic (invert polarity)</option>
+                    <option value="warm">Warm</option>
+                    <option value="flat">Flat</option>
+                  </select>
+                </label>
+                <label class="ctrl-slider">
+                  <div><span>Sender Trust</span><strong id="val-trust">60%</strong></div>
+                  <input type="range" id="ctrl-trust" min="0" max="100" value="60" />
+                </label>
+              </div>
+            </section>
+
+            <section class="panel-section">
+              <h2 class="section-heading">Big Five (OCEAN) Personality</h2>
+              <div class="profile-controls">
+                <label class="ctrl-slider">
+                  <div><span>Openness</span><strong id="val-o">55%</strong></div>
+                  <input type="range" id="ctrl-o" min="0" max="100" value="55" />
+                </label>
+                <label class="ctrl-slider">
+                  <div><span>Conscientiousness</span><strong id="val-c">55%</strong></div>
+                  <input type="range" id="ctrl-c" min="0" max="100" value="55" />
+                </label>
+                <label class="ctrl-slider">
+                  <div><span>Extraversion</span><strong id="val-e">50%</strong></div>
+                  <input type="range" id="ctrl-e" min="0" max="100" value="50" />
+                </label>
+                <label class="ctrl-slider">
+                  <div><span>Agreeableness</span><strong id="val-a">60%</strong></div>
+                  <input type="range" id="ctrl-a" min="0" max="100" value="60" />
+                </label>
+                <label class="ctrl-slider">
+                  <div><span>Neuroticism</span><strong id="val-n">40%</strong></div>
+                  <input type="range" id="ctrl-n" min="0" max="100" value="40" />
+                </label>
+              </div>
+              <p class="section-note">Changes apply immediately when you re-run or say your next phrase.</p>
+            </section>
+          </div>
+
+          <!-- Tab: History -->
+          <div class="tab-panel" data-panel="history">
+            <section class="panel-section">
+              <div class="section-row">
+                <h2 class="section-heading">Thought History</h2>
+                <button type="button" id="clear-history-btn" class="text-btn">Clear</button>
+              </div>
+              <p class="section-note">Click any past phrase to replay its exact brain pattern and compare.</p>
+              <div id="history-list" class="history-list"></div>
+            </section>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Real AI Provider Setup Modal -->
+  <div id="ai-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ai-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="ai-modal-title">Connect Real AI Questioning</h2>
+          <p class="section-note">Keys stay strictly in your browser's localStorage and call only the endpoint you choose.</p>
+        </div>
+        <button type="button" id="ai-modal-close" class="spotlight-close" aria-label="Close">×</button>
+      </div>
+
+      <div class="profile-controls">
+        <label class="ctrl-row">
+          <span>Provider</span>
+          <select id="ai-provider">
+            <option value="ollama">Local Ollama (Free · Private · Offline)</option>
+            <option value="gemini">Google Gemini API</option>
+            <option value="openai">OpenAI-Compatible (OpenAI / Groq / LM Studio)</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
+
+        <!-- Ollama Config -->
+        <div id="cfg-ollama" class="provider-fields">
+          <label class="field-stack">
+            <span>Ollama Base URL</span>
+            <input type="text" id="ai-ollama-url" value="http://localhost:11434" placeholder="http://localhost:11434" />
+          </label>
+          <label class="field-stack">
+            <span>Model Name</span>
+            <input type="text" id="ai-ollama-model" value="llama3.2" placeholder="llama3.2 / qwen2.5 / gemma2" />
+          </label>
+          <p class="field-hint">Tip: If running from <code>file://</code>, start Ollama with <code>OLLAMA_ORIGINS=*</code> so browser CORS allows localhost requests.</p>
+        </div>
+
+        <!-- Gemini Config -->
+        <div id="cfg-gemini" class="provider-fields hidden">
+          <label class="field-stack">
+            <span>Gemini API Key</span>
+            <input type="password" id="ai-gemini-key" placeholder="AIza..." autocomplete="off" />
+          </label>
+          <label class="field-stack">
+            <span>Model Name</span>
+            <input type="text" id="ai-gemini-model" value="gemini-2.5-flash" placeholder="gemini-2.5-flash" />
+          </label>
+        </div>
+
+        <!-- OpenAI-compatible Config -->
+        <div id="cfg-openai" class="provider-fields hidden">
+          <label class="field-stack">
+            <span>Chat Completions Endpoint URL</span>
+            <input type="text" id="ai-openai-url" value="https://api.openai.com/v1/chat/completions" />
+          </label>
+          <label class="field-stack">
+            <span>API Key (optional for local servers)</span>
+            <input type="password" id="ai-openai-key" placeholder="sk-..." autocomplete="off" />
+          </label>
+          <label class="field-stack">
+            <span>Model Name</span>
+            <input type="text" id="ai-openai-model" value="gpt-4o-mini" />
+          </label>
+        </div>
+      </div>
+
+      <p id="ai-test-status" class="modal-status hidden"></p>
+
+      <div class="modal-actions">
+        <button type="button" id="ai-reset-thread-btn" class="stop-live-btn">Reset Thread</button>
+        <button type="button" id="ai-save-test-btn" class="primary-btn">Save &amp; Test Live</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="brainData.js"></script>
+  <script src="affectLexicon.js"></script>
+  <script src="digitalBrainAffect.js"></script>
+  <script src="realQuestionAI.js"></script>
+  <script src="brainMind.js"></script>
+  <script src="brainRenderer.js"></script>
+  <script src="brainWebGL.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
