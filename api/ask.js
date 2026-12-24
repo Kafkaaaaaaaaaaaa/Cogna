@@ -39,27 +39,47 @@ module.exports = async function handler(req, res) {
     { role: 'user', content: userPrompt },
   ];
 
-  // 1. Optional server-side Gemini free-tier key
+  // 1. Optional server-side Gemini free-tier key (tries fast free-tier models with thinking disabled so tokens aren't eaten!)
+  const diagnostics = [];
   if (process.env.GEMINI_API_KEY) {
-    try {
-      const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`;
-      const r = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: { temperature: 0.85, maxOutputTokens: 120 },
-        }),
-      });
-      if (r.ok) {
-        const data = await r.json();
-        const text = (data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
-        if (text) return res.status(200).json({ text, provider: 'Gemini (Vercel)' });
+    const geminiModels = process.env.GEMINI_MODEL
+      ? [process.env.GEMINI_MODEL]
+      : ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-flash-latest'];
+
+    for (const model of geminiModels) {
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY.trim())}`;
+        const genConfig = { temperature: 0.85, maxOutputTokens: 220 };
+        if (model.startsWith('gemini-2.5')) {
+          genConfig.thinkingConfig = { thinkingBudget: 0 };
+        }
+        const r = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemPrompt }] },
+            contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+            generationConfig: genConfig,
+          }),
+        });
+        if (r.ok) {
+          const data = await r.json();
+          const parts = data?.candidates?.[0]?.content?.parts || [];
+          const text = parts.map((p) => p.text || '').join('').trim();
+          if (text) return res.status(200).json({ text, provider: `Gemini (${model})` });
+          diagnostics.push(`${model}: empty response (finishReason=${data?.candidates?.[0]?.finishReason || 'unknown'})`);
+        } else {
+          const errBody = await r.text().catch(() => '');
+          let shortErr = errBody.slice(0, 140);
+          try {
+            const parsed = JSON.parse(errBody);
+            shortErr = parsed?.error?.message || shortErr;
+          } catch {}
+          diagnostics.push(`${model}: HTTP ${r.status} (${shortErr})`);
+        }
+      } catch (e) {
+        diagnostics.push(`${model}: ${e.message || 'network error'}`);
       }
-    } catch (e) {
-      // Fall through to next provider
     }
   }
 
@@ -115,7 +135,14 @@ module.exports = async function handler(req, res) {
     }
   }
 
-  // 4. Default: Free, key-less Pollinations AI (works out of the box!)
+  // If a server-side key WAS configured (Gemini/Groq/OpenRouter) and failed, report its REAL error directly instead of hiding behind Pollinations!
+  if (diagnostics.length > 0 && !process.env.GROQ_API_KEY && !process.env.OPENROUTER_API_KEY) {
+    return res.status(502).json({
+      error: `Gemini error: ${diagnostics.join(' | ')}`,
+    });
+  }
+
+  // 4. Default: Free, key-less Pollinations AI (works when no env var key is set!)
   try {
     const r = await fetch('https://text.pollinations.ai/', {
       method: 'POST',
