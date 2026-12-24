@@ -7,10 +7,10 @@
 // Keys are stored solely in the user's browser localStorage and never sent anywhere
 // except the endpoint the user explicitly selects.
 window.RealQuestionAI = (() => {
-  const STORAGE_KEY = 'neuroglow_real_ai_config_v1';
+  const STORAGE_KEY = 'neuroglow_real_ai_config_v2';
 
   const DEFAULT_CONFIG = {
-    provider: 'ollama', // 'ollama' | 'gemini' | 'openai' | 'off'
+    provider: 'free', // 'free' | 'gemini' | 'openai' | 'ollama' | 'off'
     geminiKey: '',
     geminiModel: 'gemini-2.5-flash',
     ollamaUrl: 'http://localhost:11434',
@@ -105,6 +105,7 @@ window.RealQuestionAI = (() => {
 
     isConfigured() {
       const c = this.config;
+      if (c.provider === 'free') return true; // Zero-key free AI works instantly!
       if (c.provider === 'gemini') return Boolean((c.geminiKey || '').trim());
       if (c.provider === 'openai') return Boolean((c.openaiUrl || '').trim() && (c.openaiModel || '').trim());
       if (c.provider === 'ollama') return Boolean((c.ollamaUrl || '').trim() && (c.ollamaModel || '').trim());
@@ -113,6 +114,7 @@ window.RealQuestionAI = (() => {
 
     getStatusLabel() {
       const c = this.config;
+      if (c.provider === 'free') return this.lastProviderLabel || 'LIVE AI · Free';
       if (c.provider === 'gemini' && c.geminiKey.trim()) return `LIVE AI · Gemini`;
       if (c.provider === 'openai' && c.openaiUrl.trim()) return `LIVE AI · ${c.openaiModel || 'OpenAI'}`;
       if (c.provider === 'ollama' && c.ollamaUrl.trim()) return `LIVE AI · Ollama (${c.ollamaModel})`;
@@ -144,7 +146,9 @@ window.RealQuestionAI = (() => {
 
       try {
         let raw = '';
-        if (c.provider === 'gemini') {
+        if (c.provider === 'free') {
+          raw = await this._callFree(systemPrompt, userPrompt, signal);
+        } else if (c.provider === 'gemini') {
           raw = await this._callGemini(systemPrompt, userPrompt, signal);
         } else if (c.provider === 'ollama') {
           raw = await this._callOllama(systemPrompt, userPrompt, signal);
@@ -164,6 +168,52 @@ window.RealQuestionAI = (() => {
       } finally {
         this.inFlight = false;
       }
+    }
+
+    async _callFree(systemPrompt, userPrompt, signal) {
+      // 1. Try Vercel serverless proxy /api/ask first (uses GEMINI/GROQ/OPENROUTER env vars if set, else Pollinations)
+      if (window.location && window.location.protocol.startsWith('http')) {
+        try {
+          const r = await fetch('/api/ask', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal,
+            body: JSON.stringify({ systemPrompt, userPrompt }),
+          });
+          if (r.ok) {
+            const data = await r.json();
+            if (data && data.text) {
+              this.lastProviderLabel = `LIVE AI · ${data.provider || 'Free'}`;
+              return data.text;
+            }
+          }
+        } catch (err) {
+          if (err && err.name === 'AbortError') throw err;
+          // Fall through cleanly to direct CORS call (e.g., if running on file:// or static host)
+        }
+      }
+
+      // 2. Direct browser CORS call to Pollinations free zero-key endpoint
+      const res = await fetch('https://text.pollinations.ai/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({
+          model: 'openai',
+          private: true,
+          seed: Math.floor(Math.random() * 100000),
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        throw new Error(`Free AI error (${res.status}): ${body.slice(0, 140) || res.statusText}`);
+      }
+      this.lastProviderLabel = 'LIVE AI · Pollinations Free';
+      return await res.text();
     }
 
     async _callGemini(systemPrompt, userPrompt, signal) {
