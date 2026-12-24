@@ -158,13 +158,23 @@ window.RealQuestionAI = (() => {
           throw new Error('Real AI questioning is turned off.');
         }
 
-        const cleaned = raw.trim().replace(/^["'“”]+|["'“”]+$/g, '').trim();
+        const cleaned = raw
+          .split(/\n\s*---\s*\n/)[0]
+          .trim()
+          .replace(/^["'“”]+|["'“”]+$/g, '')
+          .trim();
         if (!cleaned) throw new Error('The AI returned an empty response.');
         this.recordAI(cleaned);
         return cleaned;
       } catch (err) {
-        this.lastError = err.message || String(err);
-        throw err;
+        let msg = err.message || String(err);
+        if (c.provider === 'ollama' && /failed to fetch/i.test(msg)) {
+          msg = 'Could not reach local Ollama (http://localhost:11434). On a live HTTPS Vercel site, switch Provider to "Free Built-in AI" or "Google Gemini".';
+        } else if (c.provider === 'free' && /failed to fetch/i.test(msg)) {
+          msg = 'Network blocked reaching the free AI endpoint. Check ad-blockers/firewall, or click AI Settings to try Google Gemini.';
+        }
+        this.lastError = msg;
+        throw new Error(msg);
       } finally {
         this.inFlight = false;
       }
@@ -189,31 +199,47 @@ window.RealQuestionAI = (() => {
           }
         } catch (err) {
           if (err && err.name === 'AbortError') throw err;
-          // Fall through cleanly to direct CORS call (e.g., if running on file:// or static host)
         }
       }
 
-      // 2. Direct browser CORS call to Pollinations free zero-key endpoint
-      const res = await fetch('https://text.pollinations.ai/', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      // 2. Direct browser CORS POST to Pollinations free zero-key endpoint
+      try {
+        const res = await fetch('https://text.pollinations.ai/', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({
+            model: 'openai',
+            private: true,
+            seed: Math.floor(Math.random() * 100000),
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+          }),
+        });
+        if (res.ok) {
+          this.lastProviderLabel = 'LIVE AI · Pollinations Free';
+          return await res.text();
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') throw err;
+      }
+
+      // 3. Final fallback: simple GET (zero CORS preflight!)
+      const shortPrompt = encodeURIComponent(
+        `${systemPrompt}\n\n${userPrompt}`.slice(0, 1200)
+      );
+      const getRes = await fetch(`https://text.pollinations.ai/${shortPrompt}`, {
+        method: 'GET',
         signal,
-        body: JSON.stringify({
-          model: 'openai',
-          private: true,
-          seed: Math.floor(Math.random() * 100000),
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-        }),
       });
-      if (!res.ok) {
-        const body = await res.text().catch(() => '');
-        throw new Error(`Free AI error (${res.status}): ${body.slice(0, 140) || res.statusText}`);
+      if (!getRes.ok) {
+        const body = await getRes.text().catch(() => '');
+        throw new Error(`Free AI error (${getRes.status}): ${body.slice(0, 140) || getRes.statusText}`);
       }
       this.lastProviderLabel = 'LIVE AI · Pollinations Free';
-      return await res.text();
+      return await getRes.text();
     }
 
     async _callGemini(systemPrompt, userPrompt, signal) {
