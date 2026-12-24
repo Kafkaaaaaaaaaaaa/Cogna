@@ -131,7 +131,7 @@ module.exports = async function handler(req, res) {
       const errTxt = await r.text().catch(() => '');
       return res.status(502).json({ error: `Free AI upstream error (${r.status}): ${errTxt.slice(0, 140)}` });
     }
-    const text = (await r.text()).trim();
+    const text = (await r.text()).split(/\n\s*---\s*\n/)[0].trim();
     if (!text) return res.status(502).json({ error: 'Free AI returned an empty response.' });
     return res.status(200).json({ text, provider: 'Pollinations Free AI' });
   } catch (err) {
