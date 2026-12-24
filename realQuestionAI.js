@@ -181,7 +181,8 @@ window.RealQuestionAI = (() => {
     }
 
     async _callFree(systemPrompt, userPrompt, signal) {
-      // 1. Try Vercel serverless proxy /api/ask first (uses GEMINI/GROQ/OPENROUTER env vars if set, else Pollinations)
+      // 1. Try Vercel serverless proxy /api/ask first (uses GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY securely!)
+      let proxyError = '';
       if (window.location && window.location.protocol.startsWith('http')) {
         try {
           const r = await fetch('/api/ask', {
@@ -196,50 +197,45 @@ window.RealQuestionAI = (() => {
               this.lastProviderLabel = `LIVE AI · ${data.provider || 'Free'}`;
               return data.text;
             }
+          } else {
+            const errData = await r.json().catch(() => null);
+            proxyError = errData?.error || `HTTP ${r.status}`;
           }
         } catch (err) {
           if (err && err.name === 'AbortError') throw err;
+          proxyError = err.message || '';
         }
       }
 
-      // 2. Direct browser CORS POST to Pollinations free zero-key endpoint
-      try {
-        const res = await fetch('https://text.pollinations.ai/', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal,
-          body: JSON.stringify({
-            model: 'openai',
-            private: true,
-            seed: Math.floor(Math.random() * 100000),
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: userPrompt },
-            ],
-          }),
-        });
-        if (res.ok) {
-          this.lastProviderLabel = 'LIVE AI · Pollinations Free';
-          return await res.text();
-        }
-      } catch (err) {
-        if (err && err.name === 'AbortError') throw err;
-      }
-
-      // 3. Final fallback: simple GET (zero CORS preflight!)
-      const shortPrompt = encodeURIComponent(
-        `${systemPrompt}\n\n${userPrompt}`.slice(0, 1200)
-      );
-      const getRes = await fetch(`https://text.pollinations.ai/${shortPrompt}`, {
-        method: 'GET',
+      // 2. Direct browser CORS POST to Pollinations (free public endpoint, may rate-limit with 402/429)
+      const res = await fetch('https://text.pollinations.ai/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         signal,
+        body: JSON.stringify({
+          model: 'openai',
+          private: true,
+          seed: Math.floor(Math.random() * 100000),
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        }),
       });
-      if (!getRes.ok) {
-        const body = await getRes.text().catch(() => '');
-        throw new Error(`Free AI error (${getRes.status}): ${body.slice(0, 140) || getRes.statusText}`);
+      if (res.ok) {
+        this.lastProviderLabel = 'LIVE AI · Pollinations Free';
+        return await res.text();
       }
-      this.lastProviderLabel = 'LIVE AI · Pollinations Free';
-      return await getRes.text();
+      if (res.status === 402 || res.status === 429) {
+        throw new Error(
+          'Pollinations free public quota hit a limit (HTTP ' +
+            res.status +
+            '). For reliable 100% free AI on Vercel, add a free GEMINI_API_KEY (aistudio.google.com/apikey) or GROQ_API_KEY (console.groq.com/keys) in Vercel Settings → Environment Variables — or paste it in AI Settings → Google Gemini.'
+        );
+      }
+      throw new Error(
+        `Free AI error (${res.status})${proxyError ? ' · proxy: ' + proxyError : ''}. Add a free GEMINI_API_KEY or GROQ_API_KEY in Vercel Environment Variables for reliable live AI.`
+      );
     }
 
     async _callGemini(systemPrompt, userPrompt, signal) {
