@@ -1,0 +1,249 @@
+// Real LLM-powered reflective questioning adapter for NeuroGlow.
+// Supports:
+//   1. Google Gemini API (direct HTTPS from browser with user's key)
+//   2. Local Ollama (http://localhost:11434 — free, private, no API key)
+//   3. Any OpenAI-compatible API (OpenAI, Groq, OpenRouter, LM Studio, etc.)
+//
+// Keys are stored solely in the user's browser localStorage and never sent anywhere
+// except the endpoint the user explicitly selects.
+window.RealQuestionAI = (() => {
+  const STORAGE_KEY = 'neuroglow_real_ai_config_v1';
+
+  const DEFAULT_CONFIG = {
+    provider: 'ollama', // 'ollama' | 'gemini' | 'openai' | 'off'
+    geminiKey: '',
+    geminiModel: 'gemini-2.5-flash',
+    ollamaUrl: 'http://localhost:11434',
+    ollamaModel: 'llama3.2',
+    openaiUrl: 'https://api.openai.com/v1/chat/completions',
+    openaiKey: '',
+    openaiModel: 'gpt-4o-mini',
+  };
+
+  function loadConfig() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return { ...DEFAULT_CONFIG };
+      return { ...DEFAULT_CONFIG, ...JSON.parse(raw) };
+    } catch {
+      return { ...DEFAULT_CONFIG };
+    }
+  }
+
+  function saveConfig(cfg) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+    } catch {}
+  }
+
+  function buildSystemPrompt() {
+    return [
+      'You are the reflective questioning voice inside an interactive human brain & emotion simulator.',
+      'Your sole job is to ask ONE genuine, razor-sharp, deeply thoughtful question in response to what the user just said.',
+      'Use the attached live affective telemetry (felt vs expressed emotion, 3D VAD, masking hypotheses, cognitive distortions, core needs, polysemy/subtext notes, and state transitions) silently to understand nuance—do NOT dump raw JSON numbers or clinical jargon back at the user.',
+      'Rules:',
+      '- Ask EXACTLY ONE open-ended question (1 to 2 short sentences, max 38 words).',
+      '- Be specific to the exact words, tone, contradiction, or hidden feeling the user expressed.',
+      '- Never sound canned, generic, robotic, or overly flattering.',
+      '- Do NOT claim to be a conscious human or sentient being; simply ask an insightful, honest question.',
+      '- Output ONLY the question text (no quotes, no prefix, no explanation).',
+    ].join('\n');
+  }
+
+  function buildUserPrompt({ userText, snapshot, thread, mode }) {
+    const recent = (thread || []).slice(-6).map((m) => `${m.role === 'ai' ? 'Question asked' : 'User'}: ${m.text}`).join('\n');
+    const lowNeeds = snapshot && snapshot.needs
+      ? Object.entries(snapshot.needs)
+          .sort((a, b) => a[1] - b[1])
+          .slice(0, 3)
+          .map(([k, v]) => `${k}:${Math.round(v * 100)}%`)
+          .join(', ')
+      : 'unknown';
+
+    const diag = {
+      felt_primary: snapshot?.felt_label || 'unknown',
+      expressed_emotion: snapshot?.expressed_label || 'unknown',
+      action_tendency: snapshot?.action_tendency || 'unknown',
+      vad: snapshot?.vad || {},
+      masking_hypothesis: (snapshot?.masking_hypothesis || []).map((m) => m.label),
+      cognitive_distortions: snapshot?.cognitive_distortions || [],
+      transitions_fired: snapshot?.transitions_fired || [],
+      notes: snapshot?.notes || [],
+      lowest_needs: lowNeeds,
+    };
+
+    const intent = mode === 'followup'
+      ? 'The user is replying to your previous question. Ask one deeper follow-up question that truly listens to their answer.'
+      : mode === 'deeper'
+      ? 'The user paused and asked for another real question about what is still on their mind. Go one layer deeper without repeating earlier questions.'
+      : 'Respond to what the user just said with one perceptive, real question.';
+
+    return `${intent}\n\nRecent thread:\n${recent || '(start of conversation)'}\n\nLatest user input:\n${userText}\n\nAffective state context:\n${JSON.stringify(diag)}`;
+  }
+
+  class RealQuestionClient {
+    constructor() {
+      this.config = loadConfig();
+      this.thread = [];
+      this.lastError = null;
+      this.inFlight = false;
+    }
+
+    getConfig() {
+      return { ...this.config };
+    }
+
+    updateConfig(partial) {
+      this.config = { ...this.config, ...partial };
+      saveConfig(this.config);
+    }
+
+    resetThread() {
+      this.thread = [];
+      this.lastError = null;
+    }
+
+    isConfigured() {
+      const c = this.config;
+      if (c.provider === 'gemini') return Boolean((c.geminiKey || '').trim());
+      if (c.provider === 'openai') return Boolean((c.openaiUrl || '').trim() && (c.openaiModel || '').trim());
+      if (c.provider === 'ollama') return Boolean((c.ollamaUrl || '').trim() && (c.ollamaModel || '').trim());
+      return false;
+    }
+
+    getStatusLabel() {
+      const c = this.config;
+      if (c.provider === 'gemini' && c.geminiKey.trim()) return `LIVE AI · Gemini`;
+      if (c.provider === 'openai' && c.openaiUrl.trim()) return `LIVE AI · ${c.openaiModel || 'OpenAI'}`;
+      if (c.provider === 'ollama' && c.ollamaUrl.trim()) return `LIVE AI · Ollama (${c.ollamaModel})`;
+      return 'AI Not Connected';
+    }
+
+    recordUser(text) {
+      if (!text) return;
+      this.thread.push({ role: 'user', text: text.trim() });
+      if (this.thread.length > 16) this.thread.splice(0, this.thread.length - 16);
+    }
+
+    recordAI(questionText) {
+      if (!questionText) return;
+      this.thread.push({ role: 'ai', text: questionText.trim() });
+      if (this.thread.length > 16) this.thread.splice(0, this.thread.length - 16);
+    }
+
+    async generateQuestion({ userText, snapshot, mode = 'initial', signal = null }) {
+      const c = this.config;
+      if (!this.isConfigured()) {
+        throw new Error('Connect Gemini, Ollama, or an OpenAI-compatible model first.');
+      }
+
+      this.inFlight = true;
+      this.lastError = null;
+      const systemPrompt = buildSystemPrompt();
+      const userPrompt = buildUserPrompt({ userText, snapshot, thread: this.thread, mode });
+
+      try {
+        let raw = '';
+        if (c.provider === 'gemini') {
+          raw = await this._callGemini(systemPrompt, userPrompt, signal);
+        } else if (c.provider === 'ollama') {
+          raw = await this._callOllama(systemPrompt, userPrompt, signal);
+        } else if (c.provider === 'openai') {
+          raw = await this._callOpenAI(systemPrompt, userPrompt, signal);
+        } else {
+          throw new Error('Real AI questioning is turned off.');
+        }
+
+        const cleaned = raw.trim().replace(/^["'“”]+|["'“”]+$/g, '').trim();
+        if (!cleaned) throw new Error('The AI returned an empty response.');
+        this.recordAI(cleaned);
+        return cleaned;
+      } catch (err) {
+        this.lastError = err.message || String(err);
+        throw err;
+      } finally {
+        this.inFlight = false;
+      }
+    }
+
+    async _callGemini(systemPrompt, userPrompt, signal) {
+      const { geminiKey, geminiModel } = this.config;
+      const model = (geminiModel || 'gemini-2.5-flash').trim();
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey.trim())}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+          generationConfig: {
+            temperature: 0.85,
+            maxOutputTokens: 120,
+          },
+        }),
+      });
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        throw new Error(`Gemini error (${res.status}): ${body.slice(0, 180) || res.statusText}`);
+      }
+      const data = await res.json();
+      return data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    }
+
+    async _callOllama(systemPrompt, userPrompt, signal) {
+      const base = (this.config.ollamaUrl || 'http://localhost:11434').replace(/\/+$/, '');
+      const url = `${base}/api/chat`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({
+          model: (this.config.ollamaModel || 'llama3.2').trim(),
+          stream: false,
+          options: { temperature: 0.82, num_predict: 110 },
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        throw new Error(`Ollama error (${res.status}): ${body.slice(0, 160) || 'Check that Ollama is running and the model is pulled.'}`);
+      }
+      const data = await res.json();
+      return data?.message?.content || '';
+    }
+
+    async _callOpenAI(systemPrompt, userPrompt, signal) {
+      const { openaiUrl, openaiKey, openaiModel } = this.config;
+      const headers = { 'Content-Type': 'application/json' };
+      if ((openaiKey || '').trim()) {
+        headers.Authorization = `Bearer ${openaiKey.trim()}`;
+      }
+      const res = await fetch(openaiUrl.trim(), {
+        method: 'POST',
+        headers,
+        signal,
+        body: JSON.stringify({
+          model: (openaiModel || 'gpt-4o-mini').trim(),
+          temperature: 0.85,
+          max_tokens: 120,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        throw new Error(`API error (${res.status}): ${body.slice(0, 180) || res.statusText}`);
+      }
+      const data = await res.json();
+      return data?.choices?.[0]?.message?.content || '';
+    }
+  }
+
+  return { RealQuestionClient, DEFAULT_CONFIG };
+})();
