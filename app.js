@@ -83,6 +83,7 @@
   const aiModal = document.getElementById('ai-modal');
   const aiModalClose = document.getElementById('ai-modal-close');
   const aiProvider = document.getElementById('ai-provider');
+  const cfgFree = document.getElementById('cfg-free');
   const cfgOllama = document.getElementById('cfg-ollama');
   const cfgGemini = document.getElementById('cfg-gemini');
   const cfgOpenai = document.getElementById('cfg-openai');
@@ -962,6 +963,7 @@
 
   function syncProviderVisibility() {
     const p = aiProvider.value;
+    if (cfgFree) cfgFree.classList.toggle('hidden', p !== 'free');
     cfgOllama.classList.toggle('hidden', p !== 'ollama');
     cfgGemini.classList.toggle('hidden', p !== 'gemini');
     cfgOpenai.classList.toggle('hidden', p !== 'openai');
