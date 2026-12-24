@@ -200,9 +200,13 @@ window.RealQuestionAI = (() => {
           } else {
             const errData = await r.json().catch(() => null);
             proxyError = errData?.error || `HTTP ${r.status}`;
+            // If the Vercel server-side Gemini/Groq/OpenRouter key explicitly reported an error, surface it clearly!
+            if (/^Gemini error:/i.test(proxyError)) {
+              throw new Error(proxyError);
+            }
           }
         } catch (err) {
-          if (err && err.name === 'AbortError') throw err;
+          if (err && (err.name === 'AbortError' || /^Gemini error:/i.test(err.message || ''))) throw err;
           proxyError = err.message || '';
         }
       }
@@ -240,27 +244,45 @@ window.RealQuestionAI = (() => {
 
     async _callGemini(systemPrompt, userPrompt, signal) {
       const { geminiKey, geminiModel } = this.config;
-      const model = (geminiModel || 'gemini-2.5-flash').trim();
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey.trim())}`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal,
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: {
-            temperature: 0.85,
-            maxOutputTokens: 120,
-          },
-        }),
-      });
-      if (!res.ok) {
-        const body = await res.text().catch(() => '');
-        throw new Error(`Gemini error (${res.status}): ${body.slice(0, 180) || res.statusText}`);
+      const requested = (geminiModel || '').trim();
+      const models = requested
+        ? [requested, 'gemini-2.5-flash-lite', 'gemini-2.0-flash']
+        : ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+      const uniqueModels = Array.from(new Set(models));
+      const errors = [];
+
+      for (const model of uniqueModels) {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey.trim())}`;
+        const genConfig = { temperature: 0.85, maxOutputTokens: 220 };
+        if (model.startsWith('gemini-2.5')) {
+          genConfig.thinkingConfig = { thinkingBudget: 0 };
+        }
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemPrompt }] },
+            contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+            generationConfig: genConfig,
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const parts = data?.candidates?.[0]?.content?.parts || [];
+          const text = parts.map((p) => p.text || '').join('').trim();
+          if (text) return text;
+          errors.push(`${model}: empty response`);
+        } else {
+          const body = await res.text().catch(() => '');
+          let msg = body.slice(0, 140) || res.statusText;
+          try {
+            msg = JSON.parse(body)?.error?.message || msg;
+          } catch {}
+          errors.push(`${model}: (${res.status}) ${msg}`);
+        }
       }
-      const data = await res.json();
-      return data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      throw new Error(`Gemini error: ${errors.join(' | ')}`);
     }
 
     async _callOllama(systemPrompt, userPrompt, signal) {
